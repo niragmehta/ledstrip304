@@ -42,7 +42,8 @@ void LedEngine::begin() {
 void LedEngine::render(const ControllerState& state, unsigned long now) {
   const bool effectChanged = state.effect != previousEffect_;
   const bool powerChanged = state.power != previousPower_;
-  if (effectChanged || powerChanged) {
+  if (!initialized_ || effectChanged || powerChanged) {
+    initialized_ = true;
     resetEffect(state);
   }
 
@@ -53,7 +54,7 @@ void LedEngine::render(const ControllerState& state, unsigned long now) {
 
   previousFrameTime_ = now;
   forceRefresh_ = false;
-  if (!state.power || state.effect == Effect::Off || state.brightness == 0) {
+  if (!state.power || state.brightness == 0) {
     clearFrame();
   } else {
     renderEffect(state);
@@ -127,9 +128,6 @@ void LedEngine::renderEffect(const ControllerState& state) {
       break;
     case Effect::Fire:
       renderFire(state);
-      break;
-    case Effect::Off:
-      clearFrame();
       break;
   }
 }

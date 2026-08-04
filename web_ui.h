@@ -123,6 +123,9 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
     .section + .section { padding-top: 24px; border-top: 1px solid var(--line); }
     .section-head { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
     .section-head p { color: var(--muted); font-size: 12px; }
+    .note { margin-top: 14px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .note strong { color: var(--ink); }
+    .note code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); font-size: 11px; }
 
     .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
     .control { min-width: 0; }
@@ -212,7 +215,7 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
       .preview-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .controls, .presets { grid-template-columns: 1fr; }
       .tabs { overflow-x: visible; }
-      .tab { flex: 1 1 20%; min-width: 0; padding-inline: 3px; font-size: 12px; }
+      .tab { flex: 1 1 0; min-width: 0; padding-inline: 3px; font-size: 12px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -254,6 +257,7 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
       <button class="tab" role="tab" aria-selected="false" aria-controls="colorPanel" data-tab="colorPanel">Color</button>
       <button class="tab" role="tab" aria-selected="false" aria-controls="layoutPanel" data-tab="layoutPanel">Layout</button>
       <button class="tab" role="tab" aria-selected="false" aria-controls="networkPanel" data-tab="networkPanel">Network</button>
+      <button class="tab" role="tab" aria-selected="false" aria-controls="matterPanel" data-tab="matterPanel">Matter</button>
       <button class="tab" role="tab" aria-selected="false" aria-controls="systemPanel" data-tab="systemPanel">System</button>
     </nav>
 
@@ -267,7 +271,7 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
                 <div class="control wide">
                   <label for="effect">Effect</label>
                   <select id="effect">
-                    <option value="off">Off</option><option value="solid">Solid</option>
+                    <option value="solid">Solid</option>
                     <option value="rainbow">Rainbow sweep</option><option value="gradient">Gradient</option>
                     <option value="color-wipe">Color wipe</option><option value="theater">Theater chase</option>
                     <option value="comet">Comet</option><option value="scanner">Scanner</option>
@@ -359,6 +363,29 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
         </div>
       </section>
 
+      <section id="matterPanel" class="tab-panel" role="tabpanel" hidden>
+        <div class="section">
+          <div class="section-head"><div><h2>Matter</h2><p>Apple Home, Alexa, and Google Home</p></div></div>
+          <div class="metrics">
+            <div class="metric"><span>Status</span><strong id="matterStatus">--</strong></div>
+            <div class="metric"><span>Paired</span><strong id="matterCommissioned">--</strong></div>
+            <div class="metric"><span>Pairing code</span><strong id="matterPairingCode">--</strong></div>
+          </div>
+          <p class="note">The controller appears as a colour light. Setting a colour from a smart home app switches the strip to the Solid effect so the colour is actually visible. Brightness and on/off leave the current effect alone.</p>
+        </div>
+        <div class="section">
+          <div class="section-head"><div><h2>Enable Matter</h2><p>Requires a saved Wi-Fi network</p></div></div>
+          <form id="matterForm" class="controls">
+            <div class="control"><label class="control-label" for="matterEnabled">Matter support</label><label class="check-row"><input id="matterEnabled" type="checkbox"> Expose this controller to smart home apps</label></div>
+            <div class="control wide button-row"><button class="button" type="submit">Save and restart</button></div>
+          </form>
+          <p class="note"><strong>The setup hotspot is turned off while Matter is on.</strong> Matter and the hotspot cannot share the radio, so the controller boots straight onto your Wi-Fi. If it cannot connect within 20 seconds it raises the hotspot again automatically, so a bad network never strands it. <code>led-controller.local</code> is also unavailable in Matter mode &mdash; reach the controller by its IP address.</p>
+          <p class="note">Turning this off is the safe way to stop advertising: the pairing is left intact and the accessory simply goes unreachable, ready to remove from your smart home app. A factory reset erases the pairing, the saved Wi-Fi network, and every lighting setting.</p>
+          <p class="note" id="matterCycleNote" hidden>Auto-cycle is running. Colours set from a smart home app will be overwritten the next time the effect rotates.</p>
+          <p class="note">The pairing code is built into the Matter library and is <strong>not unique to this controller</strong>. Anyone on your network can pair with it while it is unpaired, so pair it as soon as you enable Matter.</p>
+        </div>
+      </section>
+
       <section id="systemPanel" class="tab-panel" role="tabpanel" hidden>
         <div class="section">
           <div class="section-head"><div><h2>Diagnostics</h2><p>Live controller health</p></div></div>
@@ -381,7 +408,7 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
   <script>
     const byId = (id) => document.getElementById(id);
     const stateControls = ['power', 'effect', 'palette', 'brightness', 'speed', 'intensity', 'primaryColor', 'secondaryColor', 'reverse', 'mirror', 'segmentStart', 'segmentEnd', 'autoCycleSeconds', 'currentLimitMa'];
-    const effectLabels = { off: 'Off', solid: 'Solid', rainbow: 'Rainbow sweep', gradient: 'Gradient', 'color-wipe': 'Color wipe', theater: 'Theater chase', comet: 'Comet', scanner: 'Scanner', twinkle: 'Twinkle', confetti: 'Confetti', breathe: 'Breathe', fire: 'Fire' };
+    const effectLabels = { solid: 'Solid', rainbow: 'Rainbow sweep', gradient: 'Gradient', 'color-wipe': 'Color wipe', theater: 'Theater chase', comet: 'Comet', scanner: 'Scanner', twinkle: 'Twinkle', confetti: 'Confetti', breathe: 'Breathe', fire: 'Fire' };
     const palettes = {
       custom: ['#f24b3d', '#20a4a8'], rainbow: ['#ff0000', '#7fff00', '#00ffff', '#7f00ff'],
       sunset: ['#ff3b30', '#ff8c42', '#ffd166', '#6d214f'], ocean: ['#001b48', '#006994', '#00a8a8', '#7fdbda'],
@@ -396,7 +423,7 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
       { name: 'Arcade', detail: 'Theater / candy', effect: 'theater', palette: 'candy', speed: 70, intensity: 80 },
       { name: 'Frost', detail: 'Twinkle / ice', effect: 'twinkle', palette: 'ice', speed: 24, intensity: 42 },
       { name: 'Pulse', detail: 'Breathe / custom', effect: 'breathe', palette: 'custom', speed: 38, intensity: 50 },
-      { name: 'Blackout', detail: 'Output off', effect: 'off', palette: 'custom', speed: 45, intensity: 55 }
+      { name: 'Blackout', detail: 'Output off', effect: 'solid', palette: 'custom', speed: 45, intensity: 55, power: false }
     ];
 
     let controllerState = null;
@@ -404,6 +431,9 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
     let updateTimer = 0;
     let toastTimer = 0;
     let syncing = false;
+    // Set once the user touches the Matter toggle, so the 4 s status poll does
+    // not reset the checkbox out from under them before they press Save.
+    let matterDirty = false;
 
     async function requestJson(path, options = {}) {
       const response = await fetch(path, { cache: 'no-store', ...options });
@@ -513,6 +543,17 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
       byId('uptime').textContent = formatUptime(status.uptimeSeconds);
       byId('freeHeap').textContent = `${Math.round(status.freeHeap / 1024)} KB`;
       byId('signal').textContent = status.stationConnected ? `${status.rssi} dBm` : 'Access point mode';
+      applyMatterStatus(status);
+    }
+
+    function applyMatterStatus(status) {
+      if (!matterDirty) byId('matterEnabled').checked = Boolean(status.matterEnabled);
+      byId('matterStatus').textContent = !status.matterEnabled ? 'Off'
+        : status.matterActive ? 'Running' : 'Enabled / waiting for Wi-Fi';
+      byId('matterCommissioned').textContent = !status.matterActive ? '--'
+        : status.matterCommissioned ? 'Paired' : 'Ready to pair';
+      byId('matterPairingCode').textContent = status.matterPairingCode || '--';
+      byId('matterCycleNote').hidden = !(status.matterActive && Number(byId('autoCycleSeconds').value) > 0);
     }
 
     async function refreshStatus() {
@@ -529,8 +570,8 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
         const button = event.target.closest('[data-preset]');
         if (!button) return;
         const preset = presets[Number(button.dataset.preset)];
-        for (const [key, value] of Object.entries(preset)) if (byId(key)) byId(key).value = value;
-        byId('power').checked = preset.effect !== 'off';
+        for (const [key, value] of Object.entries(preset)) if (key !== 'power' && byId(key)) byId(key).value = value;
+        byId('power').checked = preset.power !== false;
         syncEffectControls();
         scheduleStateUpdate();
       });
@@ -599,7 +640,7 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
     }
 
     function previewPixel(index, time) {
-      if (!controllerState || !controllerState.power || controllerState.effect === 'off') return [10, 12, 13];
+      if (!controllerState || !controllerState.power) return [10, 12, 13];
       const position = index / 275;
       const motion = time * (controllerState.speed / 100) * .00025;
       let color = paletteRgb(position + motion);
@@ -658,9 +699,20 @@ const char WEB_UI[] PROGMEM = R"LEDUI(
         try { await requestJson('/api/network', formOptions({ ssid: byId('wifiSsid').value, password: byId('wifiPassword').value })); showToast('Wi-Fi saved. Controller is restarting.'); }
         catch (error) { showToast(error.message, true); }
       });
+      byId('matterEnabled').addEventListener('change', () => { matterDirty = true; });
+      byId('matterForm').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const enabled = byId('matterEnabled').checked;
+        if (enabled && !confirm('Enabling Matter turns off the setup hotspot and restarts the controller. Continue?')) return;
+        try {
+          await requestJson('/api/matter', formOptions({ enabled: enabled ? '1' : '0' }));
+          matterDirty = false;
+          showToast('Matter setting saved. Controller is restarting.');
+        } catch (error) { showToast(error.message, true); }
+      });
       byId('forgetNetwork').addEventListener('click', () => systemAction('forget-network', 'Forget the saved Wi-Fi network?'));
       byId('restart').addEventListener('click', () => systemAction('restart', 'Restart the ESP32 controller?'));
-      byId('factoryReset').addEventListener('click', () => systemAction('factory-reset', 'Reset all lighting and network settings?'));
+      byId('factoryReset').addEventListener('click', () => systemAction('factory-reset', 'This erases all lighting settings, the saved Wi-Fi network, and any Matter pairing. The controller will restart into setup hotspot mode. Continue?'));
     }
 
     async function systemAction(action, message) {

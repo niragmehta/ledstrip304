@@ -8,7 +8,6 @@ constexpr uint16_t MIN_CURRENT_LIMIT_MA = 500;
 constexpr uint16_t MAX_CURRENT_LIMIT_MA = 20000;
 
 enum class Effect : uint8_t {
-  Off,
   Solid,
   Rainbow,
   Gradient,
@@ -33,7 +32,7 @@ enum class Palette : uint8_t {
   Lava,
 };
 
-constexpr uint8_t EFFECT_COUNT = 12;
+constexpr uint8_t EFFECT_COUNT = 11;
 constexpr uint8_t PALETTE_COUNT = 8;
 
 struct ControllerState {
@@ -53,11 +52,33 @@ struct ControllerState {
   uint16_t currentLimitMa = 4000;
 };
 
+// Field-by-field rather than memcmp: the struct has padding, and comparing it
+// as bytes would make "did this change?" depend on uninitialised gaps.
+inline bool operator==(const ControllerState& first,
+                       const ControllerState& second) {
+  return first.power == second.power && first.effect == second.effect &&
+         first.palette == second.palette &&
+         first.primaryColor == second.primaryColor &&
+         first.secondaryColor == second.secondaryColor &&
+         first.brightness == second.brightness &&
+         first.speed == second.speed && first.intensity == second.intensity &&
+         first.reverse == second.reverse && first.mirror == second.mirror &&
+         first.segmentStart == second.segmentStart &&
+         first.segmentEnd == second.segmentEnd &&
+         first.autoCycleSeconds == second.autoCycleSeconds &&
+         first.currentLimitMa == second.currentLimitMa;
+}
+
+inline bool operator!=(const ControllerState& first,
+                       const ControllerState& second) {
+  return !(first == second);
+}
+
 inline const char* effectName(Effect effect) {
   static const char* const names[EFFECT_COUNT] = {
-      "off",       "solid",  "rainbow", "gradient",
-      "color-wipe", "theater", "comet",   "scanner",
-      "twinkle",   "confetti", "breathe", "fire",
+      "solid",    "rainbow",  "gradient", "color-wipe",
+      "theater",  "comet",    "scanner",  "twinkle",
+      "confetti", "breathe",  "fire",
   };
   const uint8_t index = static_cast<uint8_t>(effect);
   return index < EFFECT_COUNT ? names[index] : names[0];

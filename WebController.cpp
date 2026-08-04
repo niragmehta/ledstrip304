@@ -2,6 +2,7 @@
 
 #include <ESPmDNS.h>
 
+#include "MatterMapping.h"
 #include "web_ui.h"
 
 namespace {
@@ -34,15 +35,27 @@ bool WebController::begin() {
 
 void WebController::loop() {
   const unsigned long now = millis();
-  dnsServer_.processNextRequest();
+  if (dnsStarted_) {
+    dnsServer_.processNextRequest();
+  }
   server_.handleClient();
   maintainNetwork(now);
+  // Matter callbacks only record intent on the CHIP task; this is where those
+  // intents actually reach ControllerState, keeping WebController the sole
+  // writer of it.
+  applyMatterIntent();
+  publishMatter(now);
   processAutoCycle(now);
 
   if (settingsDirty_ && now - settingsChangedAt_ >= SAVE_DELAY_MS) {
     saveState();
   }
   if (restartAt_ != 0 && static_cast<long>(now - restartAt_) >= 0) {
+    // Deferred so the HTTP response has flushed first. decommission() factory
+    // resets NVS and reboots inside the call, so it never returns here.
+    if (pendingDecommission_) {
+      matter_.decommission();
+    }
     ESP.restart();
   }
 }
@@ -74,6 +87,9 @@ void WebController::loadState() {
 
   stationSsid_ = preferences_.getString("ssid", "");
   stationPassword_ = preferences_.getString("wifiPass", "");
+  // Kept outside ControllerState: this is device configuration like the Wi-Fi
+  // credentials, not lighting state, and changing it requires a restart.
+  matterEnabled_ = preferences_.getBool("matterOn", false);
 }
 
 void WebController::saveState() {
@@ -111,25 +127,96 @@ void WebController::startNetwork() {
   apPassword_ = String("led-") + suffix;
 
   WiFi.persistent(false);
-  WiFi.mode(WIFI_AP_STA);
   WiFi.setHostname(HOSTNAME);
   WiFi.setAutoReconnect(true);
-  WiFi.softAP(apSsid_.c_str(), apPassword_.c_str());
-  dnsServer_.start(53, "*", WiFi.softAPIP());
 
-  Serial.printf("Setup hotspot: %s\n", apSsid_.c_str());
-  Serial.printf("Setup password: %s\n", apPassword_.c_str());
-  Serial.printf("Setup page: http://%s\n", WiFi.softAPIP().toString().c_str());
+  // Matter mode connects the station first and starts Matter only once it is
+  // up. This deliberately does not block: a bounded wait here would stop
+  // loop(), so LedEngine::render() would never run and the strip would sit
+  // dark for the whole timeout. maintainNetwork() drives the rest.
+  if (matterEnabled_ && !stationSsid_.isEmpty()) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(stationSsid_.c_str(), stationPassword_.c_str());
+    lastReconnectAt_ = millis();
+    staWaitStartedAt_ = lastReconnectAt_;
+    matterBoot_ = MatterBoot::WaitingForSta;
+    Serial.println("Matter mode: connecting to Wi-Fi before starting Matter.");
+    return;
+  }
 
+  startAccessPoint();
   if (!stationSsid_.isEmpty()) {
     WiFi.begin(stationSsid_.c_str(), stationPassword_.c_str());
     lastReconnectAt_ = millis();
   }
 }
 
+void WebController::startAccessPoint() {
+  // Structural guarantee rather than a convention: the hotspot can never be
+  // raised while Matter holds the radio.
+  if (matterOwnsNetwork()) {
+    return;
+  }
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(apSsid_.c_str(), apPassword_.c_str());
+  dnsServer_.start(53, "*", WiFi.softAPIP());
+  dnsStarted_ = true;
+
+  Serial.printf("Setup hotspot: %s\n", apSsid_.c_str());
+  Serial.printf("Setup password: %s\n", apPassword_.c_str());
+  Serial.printf("Setup page: http://%s\n", WiFi.softAPIP().toString().c_str());
+}
+
+void WebController::startMatter() {
+  uint16_t hue = 0;
+  uint8_t saturation = 0;
+  primaryColorToMatterHsv(state_.primaryColor, hue, saturation);
+
+  const bool started = matter_.begin(state_.power,
+                                     brightnessToMatterLevel(state_.brightness),
+                                     hue, saturation);
+  if (!started) {
+    // Never leave the device unreachable: fall back to the hotspot so the user
+    // can turn Matter off again from the web UI.
+    matterBoot_ = MatterBoot::FellBack;
+    Serial.println("Matter failed to start; raising setup hotspot.");
+    startAccessPoint();
+    return;
+  }
+
+  matterBoot_ = MatterBoot::Active;
+  Serial.printf("Matter ready. Manual pairing code: %s\n",
+                MatterBridge::pairingCode().c_str());
+  Serial.println("Note: this pairing code is not unique to this device.");
+}
+
+bool WebController::matterOwnsNetwork() const {
+  return matterBoot_ == MatterBoot::Active;
+}
+
 void WebController::maintainNetwork(unsigned long now) {
+  if (matterBoot_ == MatterBoot::WaitingForSta) {
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.printf("Wi-Fi address: http://%s\n",
+                    WiFi.localIP().toString().c_str());
+      startMatter();
+      return;
+    }
+    if (now - staWaitStartedAt_ >= MATTER_STA_TIMEOUT_MS) {
+      matterBoot_ = MatterBoot::FellBack;
+      Serial.println("Matter mode: Wi-Fi timed out; raising setup hotspot.");
+      startAccessPoint();
+    }
+    return;
+  }
+
   if (WiFi.status() == WL_CONNECTED) {
-    if (!mdnsStarted_ && MDNS.begin(HOSTNAME)) {
+    // esp-matter owns the mDNS responder and publishes its own service
+    // records, so Arduino's mDNS must stay out of the way entirely while
+    // Matter is active -- both begin() and end(). led-controller.local is
+    // unavailable in Matter mode as a result.
+    if (!matterOwnsNetwork() && !mdnsStarted_ && MDNS.begin(HOSTNAME)) {
       MDNS.addService("http", "tcp", HTTP_PORT);
       mdnsStarted_ = true;
       Serial.printf("Wi-Fi connected: http://%s.local\n", HOSTNAME);
@@ -139,14 +226,60 @@ void WebController::maintainNetwork(unsigned long now) {
     return;
   }
 
-  if (mdnsStarted_) {
+  if (!matterOwnsNetwork() && mdnsStarted_) {
     MDNS.end();
     mdnsStarted_ = false;
   }
+  // Reconnect only. Losing Wi-Fi after Matter is up must not raise the
+  // hotspot, or both stacks would be fighting over the AP netif.
   if (!stationSsid_.isEmpty() && now - lastReconnectAt_ >= RECONNECT_INTERVAL_MS) {
     WiFi.begin(stationSsid_.c_str(), stationPassword_.c_str());
     lastReconnectAt_ = now;
   }
+}
+
+void WebController::applyMatterIntent() {
+  MatterBridge::Intent intent;
+  if (!matter_.takeIntent(intent)) {
+    return;
+  }
+
+  ControllerState candidate = state_;
+  if (intent.hasPower) {
+    candidate.power = intent.power;
+  }
+  if (intent.hasBrightness) {
+    candidate.brightness = matterLevelToBrightness(intent.level);
+  }
+  if (intent.hasColor) {
+    candidate.primaryColor = hsvToPrimaryColor(intent.hue, intent.saturation);
+    // A colour only renders on a solid strip; leaving a running effect in
+    // place would make the Home app's colour picker appear to do nothing.
+    candidate.effect = Effect::Solid;
+    candidate.palette = Palette::Custom;
+  }
+
+  const ControllerState sanitized = sanitizeState(candidate);
+  // Commit only on a real change, so an echo of our own write cannot keep
+  // resetting the auto-cycle timer or dirtying NVS.
+  if (sanitized == state_) {
+    return;
+  }
+  state_ = sanitized;
+  markStateChanged();
+}
+
+void WebController::publishMatter(unsigned long now) {
+  if (!matter_.active() || now - lastPublishAt_ < PUBLISH_INTERVAL_MS) {
+    return;
+  }
+  lastPublishAt_ = now;
+
+  uint16_t hue = 0;
+  uint8_t saturation = 0;
+  primaryColorToMatterHsv(state_.primaryColor, hue, saturation);
+  matter_.publish(state_.power, brightnessToMatterLevel(state_.brightness),
+                  hue, saturation);
 }
 
 void WebController::configureRoutes() {
@@ -157,6 +290,7 @@ void WebController::configureRoutes() {
   server_.on("/api/networks", HTTP_GET, [this]() { handleNetworks(); });
   server_.on("/api/network", HTTP_POST,
              [this]() { handleNetworkSettings(); });
+  server_.on("/api/matter", HTTP_POST, [this]() { handleMatterSettings(); });
   server_.on("/api/system", HTTP_POST, [this]() { handleSystemAction(); });
   server_.onNotFound([this]() { handleNotFound(); });
 }
@@ -284,6 +418,14 @@ void WebController::handleStatus() {
 }
 
 void WebController::handleNetworks() {
+  // Scanning allocates several KB in the Wi-Fi driver at the worst possible
+  // moment, and it serves no purpose in Matter mode -- the device is already
+  // on the network it needs.
+  if (matterOwnsNetwork()) {
+    sendError(409, "Wi-Fi scanning is unavailable while Matter is active.");
+    return;
+  }
+
   const int scanResult = WiFi.scanComplete();
   if (scanResult == WIFI_SCAN_FAILED) {
     WiFi.scanNetworks(true, true);
@@ -345,6 +487,34 @@ void WebController::handleNetworkSettings() {
   scheduleRestart();
 }
 
+void WebController::handleMatterSettings() {
+  if (!allowMutation(1000)) {
+    return;
+  }
+  if (!server_.hasArg("enabled")) {
+    sendError(400, "Matter setting is required.");
+    return;
+  }
+
+  bool enabled = false;
+  String error;
+  if (!readBooleanArg("enabled", enabled, error)) {
+    sendError(400, error);
+    return;
+  }
+  // Without this the device would reboot, fail to connect, fall back to the
+  // hotspot, and present a toggle that mysteriously never takes effect.
+  if (enabled && stationSsid_.isEmpty()) {
+    sendError(400, "Connect to a Wi-Fi network before enabling Matter.");
+    return;
+  }
+
+  preferences_.putBool("matterOn", enabled);
+  matterEnabled_ = enabled;
+  sendJson(202, "{\"restarting\":true}");
+  scheduleRestart();
+}
+
 void WebController::handleSystemAction() {
   if (!allowMutation(1000)) {
     return;
@@ -369,6 +539,13 @@ void WebController::handleSystemAction() {
   }
   if (action == "factory-reset") {
     preferences_.clear();
+    // Matter.decommission() is a full NVS factory reset, so it is the same
+    // action at a larger scope rather than a separate one -- offering both
+    // would be two buttons that each erase everything. It reboots inside the
+    // call, so it has to wait until the response has flushed.
+    if (matter_.active()) {
+      pendingDecommission_ = true;
+    }
     sendJson(202, "{\"restarting\":true}");
     scheduleRestart();
     return;
@@ -380,6 +557,12 @@ void WebController::handleSystemAction() {
 void WebController::handleNotFound() {
   if (server_.uri().startsWith("/api/")) {
     sendError(404, "API route not found.");
+    return;
+  }
+  // There is no captive portal to redirect to in Matter mode -- softAPIP()
+  // would be 0.0.0.0 and send the browser nowhere.
+  if (matterOwnsNetwork()) {
+    server_.send(404, "text/plain", "Not found");
     return;
   }
   server_.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true);
@@ -515,7 +698,9 @@ String WebController::stateJson() const {
 String WebController::statusJson() const {
   const bool connected = WiFi.status() == WL_CONNECTED;
   String json;
-  json.reserve(480);
+  // Sized for the Matter fields too: a realloc on every 4 s poll is the kind
+  // of churn that fragments an already tight heap.
+  json.reserve(640);
   json = "{\"deviceName\":\"";
   json += DEVICE_NAME;
   json += "\",\"ledCount\":";
@@ -540,7 +725,15 @@ String WebController::statusJson() const {
   json += ledEngine_.effectiveBrightness();
   json += ",\"estimatedCurrentMa\":";
   json += ledEngine_.estimatedCurrentMa();
-  json += '}';
+  json += ",\"matterEnabled\":";
+  json += matterEnabled_ ? "true" : "false";
+  json += ",\"matterActive\":";
+  json += matter_.active() ? "true" : "false";
+  json += ",\"matterCommissioned\":";
+  json += matter_.isCommissioned() ? "true" : "false";
+  json += ",\"matterPairingCode\":\"";
+  json += matter_.active() ? MatterBridge::pairingCode() : String("");
+  json += "\"}";
   return json;
 }
 

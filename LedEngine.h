@@ -20,8 +20,9 @@ class LedEngine {
   uint8_t heat_[LED_COUNT] = {};
   unsigned long previousFrameTime_ = 0;
   uint32_t phase_ = 0;
-  Effect previousEffect_ = Effect::Off;
+  Effect previousEffect_ = Effect::Solid;
   bool previousPower_ = false;
+  bool initialized_ = false;
   bool forceRefresh_ = true;
   uint8_t effectiveBrightness_ = 0;
   uint16_t estimatedCurrentMa_ = 0;
